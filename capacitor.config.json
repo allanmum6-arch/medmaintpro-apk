@@ -1,0 +1,8 @@
+{
+  "appId": "ke.co.medsuite.medmaint",
+  "appName": "MedMaint Pro",
+  "webDir": "www",
+  "server": { "androidScheme": "http", "cleartext": true },
+  "plugins": { "CapacitorHttp": { "enabled": true } },
+  "android": { "allowMixedContent": true }
+}
