@@ -83,6 +83,9 @@ function view() {
     var p = op.payload;
     if (op.type === 'wo.create') {
       v.workOrders.unshift({ id: op.tmpId, wn: 'NEW', title: p.title, description: p.description || '', assetId: p.assetId || '', deptCode: p.deptCode || '', priority: p.priority || 'Routine', status: 'Open', assignedTo: '', createdAt: p.occurredAt, labourHours: 0, requestedBy: (v.user || {}).name, pending: true });
+    } else if (op.type === 'wo.take') {
+      var tw = v.workOrders.find(function (x) { return x.id === op.woId; });
+      if (tw) { tw.assignedTo = (v.user || {}).name; tw.hasPending = true; }
     } else if (op.type === 'wo.progress') {
       var w = v.workOrders.find(function (x) { return x.id === op.woId; });
       if (w) { if (p.status) w.status = p.status; w.labourHours = (w.labourHours || 0) + (parseFloat(p.hoursSpent) || 0); w.hasPending = true; }
@@ -106,6 +109,7 @@ function opRequest(op, idMap) {
   var wid = op.woId ? (idMap[op.woId] || op.woId) : null;
   if (wid && /^tmp-/.test(wid)) return null;                       // the fault it belongs to has not been created yet
   if (op.type === 'wo.create') return { path: '/api/work-orders', body: op.payload };
+  if (op.type === 'wo.take') return { path: '/api/work-orders/' + wid + '/take', body: {} };
   if (op.type === 'wo.progress') return { path: '/api/work-orders/' + wid + '/progress', body: op.payload };
   if (op.type === 'wo.comment') return { path: '/api/work-orders/' + wid + '/comments', body: { text: op.payload.text } };
   if (op.type === 'pm.complete') return { path: '/api/pm-schedules/' + op.pmId + '/complete', body: op.payload };
@@ -203,7 +207,7 @@ function shell(title, body, opts) {
     h('h1', null, title), pend ? h('span', { class: 'chip off' }, pend + ' waiting') : null, st);
   var role = (CFG.user || {}).role;
   var tabs = [['#/', '🏠', 'Home'], ['#/scan', '📷', 'Scan'], ['#/wos', '🛠', role === 'nurse' ? 'My faults' : 'Tasks']];
-  if (['admin', 'technician'].indexOf(role) >= 0) tabs.push(['#/pms', '📅', 'PMs']);
+  if (['admin', 'technician', 'leader'].indexOf(role) >= 0) tabs.push(['#/pms', '📅', 'PMs']);
   tabs.push(['#/outbox', '📤', 'Outbox']);
   var bar = h('div', { class: 'bar' }, tabs.map(function (t) {
     return h('button', { class: location.hash === t[0] || (t[0] === '#/' && (location.hash === '' || location.hash === '#')) ? 'on' : '', on: { click: function () { t[0] === '#/scan' ? doScan() : go(t[0]); } } }, h('span', null, t[1]), t[2]);
@@ -248,7 +252,8 @@ function homeScreen() {
   var due = v.pmSchedules.filter(function (p) { return !p.pendingDone && p.nextDue <= today(); });
   var pend = OUTBOX.filter(function (o) { return o.status === 'pending'; }).length, bad = OUTBOX.filter(function (o) { return o.status === 'failed'; }).length;
   var tiles = [h('button', { class: 'tile', on: { click: function () { go('#/wos'); } } }, h('b', null, role === 'nurse' ? open.length : mine.length), role === 'nurse' ? 'Open faults' : 'My open jobs')];
-  if (['admin', 'technician'].indexOf(role) >= 0) tiles.push(h('button', { class: 'tile', on: { click: function () { go('#/pms'); } } }, h('b', null, due.length), 'PMs due'));
+  if (['admin', 'technician', 'leader'].indexOf(role) >= 0) tiles.push(h('button', { class: 'tile', on: { click: function () { go('#/pms'); } } }, h('b', null, due.length), 'PMs due'));
+  if (['technician', 'leader', 'dispatcher'].indexOf(role) >= 0) { var un = open.filter(function (w) { return !w.assignedTo; }).length; tiles.push(h('button', { class: 'tile', on: { click: function () { go('#/wos?f=un'); } } }, h('b', null, un), 'Unassigned faults')); }
   tiles.push(h('button', { class: 'tile', on: { click: function () { go('#/outbox'); } } }, h('b', null, pend + bad), 'Waiting to send'));
   tiles.push(h('button', { class: 'tile', on: { click: function () { go('#/assets'); } } }, h('b', null, v.assets.length), 'Equipment'));
   shell(v.hospital || 'MedMaint Pro', [
@@ -293,16 +298,17 @@ function woCard(w) {
     h('div', { class: 'row' }, h('b', { class: 'sp' }, (w.wn || '') + ' ' + w.title), pri(w.priority)),
     h('div', { class: 'row mut' }, h('span', { class: 'sp' }, (w.assetId || w.deptCode || '') + (w.assignedTo ? ' · ' + w.assignedTo : '')), (w.pending || w.hasPending) ? h('span', { class: 'tag wait' }, 'not synced') : null, stat(w.status)));
 }
-function wosScreen() {
-  var v = view(), role = v.user.role, show = 'open', list = h('div');
+function wosScreen(qs) {
+  var v = view(), role = v.user.role, show = (qs || '').indexOf('f=un') >= 0 ? 'un' : 'open', list = h('div');
   var chips = h('div', { class: 'row', style: 'margin-bottom:8px' });
   function draw() {
     list.textContent = ''; chips.textContent = '';
-    [['open', 'Open'], ['mine', role === 'nurse' ? 'All mine' : 'Assigned to me'], ['done', 'Closed']].forEach(function (c) {
+    [['open', 'Open'], ['mine', role === 'nurse' ? 'All mine' : 'Assigned to me']].concat(role === 'nurse' ? [] : [['un', 'Unassigned']]).concat([['done', 'Closed']]).forEach(function (c) {
       chips.appendChild(h('button', { class: 'btn s ' + (show === c[0] ? 'p' : ''), on: { click: function () { show = c[0]; draw(); } } }, c[1]));
     });
     var items = v.workOrders.filter(function (w) {
       var closed = ['Completed', 'Verified'].indexOf(w.status) >= 0;
+      if (show === 'un') return !closed && !w.assignedTo;
       return show === 'done' ? closed : show === 'mine' ? (!closed && (role === 'nurse' || w.assignedTo === v.user.name)) : !closed;
     });
     if (!items.length) list.appendChild(h('div', { class: 'empty' }, 'Nothing here'));
@@ -318,18 +324,23 @@ function woScreen(id) {
   var body = [h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'sp' }, w.title), pri(w.priority)),
     h('div', { class: 'mut' }, (w.wn || '') + ' · ' + (w.assetId || w.deptCode || '') + ' · ' + w.status), h('div', { class: 'mut' }, 'Raised ' + fmt(w.createdAt) + (w.requestedBy ? ' by ' + w.requestedBy : '') + (w.assignedTo ? ' · assigned to ' + w.assignedTo : '')),
     w.description && w.description !== w.title ? h('div', { style: 'margin-top:6px;white-space:pre-wrap' }, w.description) : null)];
-  if (['admin', 'technician'].indexOf(role) >= 0 && !closed) {
+  var mine = w.assignedTo === v.user.name;
+  if (['technician', 'leader'].indexOf(role) >= 0 && !closed && !w.assignedTo) {
+    body.push(h('button', { class: 'btn g', on: { click: function () { queue({ type: 'wo.take', woId: w.id, label: 'Take ' + (w.wn || 'new fault'), payload: { occurredAt: new Date().toISOString() } }).then(render); } } }, '🙋  Take this job'));
+  }
+  if (!closed && (role === 'admin' || (['technician', 'leader'].indexOf(role) >= 0 && mine))) {
     var note = h('textarea', { placeholder: 'What did you find / do?' });
     var st = h('select', null, ['In Progress', 'Pending Parts', 'Completed'].map(function (s) { return h('option', { value: s }, s === 'Completed' ? 'Completed (work finished)' : s); }));
     var hrs = h('input', { type: 'number', step: '0.25', min: '0', placeholder: 'Hours spent' });
     var pct = h('input', { type: 'number', min: '0', max: '100', placeholder: '% complete (optional)' });
+    var trd = tradeSelect(w.category || '');
     var bt = h('button', { class: 'btn g', on: { click: function () {
       if (!note.value.trim()) { toast('Write what you did'); return; }
       if (st.value === 'Completed' && !(parseFloat(hrs.value) > 0) && !(w.labourHours > 0)) { toast('Enter the hours spent before completing'); return; }
       bt.disabled = true;
-      queue({ type: 'wo.progress', woId: w.id, label: 'Update ' + (w.wn || 'new fault'), payload: { entry: note.value.trim(), status: st.value, hoursSpent: parseFloat(hrs.value) || 0, percentComplete: parseInt(pct.value) || (st.value === 'Completed' ? 100 : 0), occurredAt: new Date().toISOString() } }).then(function () { go('#/wos'); });
+      queue({ type: 'wo.progress', woId: w.id, label: 'Update ' + (w.wn || 'new fault'), payload: { entry: note.value.trim(), status: st.value, hoursSpent: parseFloat(hrs.value) || 0, percentComplete: parseInt(pct.value) || (st.value === 'Completed' ? 100 : 0), category: trd.value || undefined, occurredAt: new Date().toISOString() } }).then(function () { go('#/wos'); });
     } } }, 'Save update');
-    body.push(h('h3', null, 'Update this job'), h('div', { class: 'card' }, h('label', null, 'Note'), note, h('label', null, 'Status'), st, h('label', null, 'Hours spent'), hrs, h('label', null, 'Percent complete'), pct, bt));
+    body.push(h('h3', null, 'Update this job'), h('div', { class: 'card' }, h('label', null, 'Note'), note, h('label', null, 'Status'), st, h('label', null, 'Trade'), trd, h('label', null, 'Hours spent'), hrs, h('label', null, 'Percent complete'), pct, bt));
   }
   body.push(h('h3', null, 'Discussion'));
   var cs = v.comments.filter(function (c) { return c.workOrderId === w.id; });
@@ -340,6 +351,13 @@ function woScreen(id) {
   shell(w.wn || 'Work order', body, { back: true });
 }
 
+var TRADES = [["Biomedical Engineering", ["Biomedical — Repair", "Biomedical — Preventive Maintenance", "Biomedical — Calibration", "Biomedical — Installation", "Biomedical — Inspection", "Biomedical — Equipment Overhaul"]], ["Electrical", ["Electrical — Fault Repair", "Electrical — Installation", "Electrical — Wiring & Cabling", "Electrical — Generator / UPS", "Electrical — Lighting", "Electrical — Solar / Inverter", "Electrical — Inspection / Testing"]], ["Plumbing", ["Plumbing — Leak Repair", "Plumbing — Pipe Installation", "Plumbing — Drainage / Sewerage", "Plumbing — Water Supply", "Plumbing — Hot Water System", "Plumbing — Medical Gas Piping", "Plumbing — Inspection"]], ["Civil Works", ["Civil — Structural Repair", "Civil — Roofing", "Civil — Painting & Plastering", "Civil — Flooring", "Civil — Doors & Windows", "Civil — Drainage / Groundwork", "Civil — Renovation / Remodelling", "Civil — Fencing / Security"]], ["HVAC & Refrigeration", ["HVAC — Air Conditioning Repair", "HVAC — Installation", "HVAC — Servicing / Cleaning", "HVAC — Cold Room / Refrigeration", "HVAC — Ventilation"]], ["ICT & Communications", ["ICT — Network / Cabling", "ICT — Computer / Printer Repair", "ICT — CCTV / Security Systems", "ICT — Telephone / Intercom", "ICT — Nurse Call System"]], ["Transport & Mechanical", ["Mechanical — Lift / Elevator", "Mechanical — Laundry Equipment", "Mechanical — Kitchen Equipment", "Transport — Vehicle Repair", "Transport — Wheelchair / Stretcher"]], ["Grounds & Waste", ["Grounds — Landscaping", "Grounds — Waste Disposal", "Grounds — Pest Control", "Grounds — Water Treatment"]], ["Other", ["Other — General Maintenance", "Other — Emergency Response", "Other — Contractor Works"]]];
+function tradeSelect(def) {
+  var s = h('select', null, h('option', { value: '' }, '— Select trade —'), TRADES.map(function (g) { return h('optgroup', { label: g[0] }, g[1].map(function (o) { return h('option', { value: o }, o); })); }));
+  if (def) s.value = def;
+  return s;
+}
+
 function faultScreen(qs) {
   var v = view(), role = v.user.role, p = new URLSearchParams(qs || '');
   var asset = h('select', null, h('option', { value: '' }, '— Not equipment / not listed —'), v.assets.map(function (a) { return h('option', { value: a.id }, a.name + ' (' + a.id + ')'); }));
@@ -347,15 +365,17 @@ function faultScreen(qs) {
   var title = h('input', { placeholder: 'What is wrong? (short)' });
   var desc = h('textarea', { placeholder: 'More about the fault (optional)' });
   var where = h('input', { placeholder: 'Where exactly? (ward, bed, room)' });
+  var trade = tradeSelect(role === 'nurse' ? 'Biomedical — Repair' : '');
   var prio = h('select', null, [['Routine', 'Routine'], ['High', 'Urgent'], ['Critical', 'Critical (equipment unusable)']].filter(function (x) { return role !== 'nurse' || x[0] !== 'Critical'; }).map(function (x) { return h('option', { value: x[0] }, x[1]); }));
   var scanBtn = h('button', { class: 'btn', on: { click: function () { scanCode().then(function (a) { if (a) asset.value = a.id; }); } } }, '📷  Scan equipment label');
   var save = h('button', { class: 'btn p', on: { click: function () {
     if (!title.value.trim()) { toast('Say what is wrong'); return; }
+    if (!trade.value) { toast('Choose the trade'); return; }
     var a = v.assets.find(function (x) { return x.id === asset.value; });
     var tmp = 'tmp-' + uid(); save.disabled = true;
-    queue({ type: 'wo.create', tmpId: tmp, label: 'New fault: ' + title.value.trim(), payload: { title: title.value.trim(), description: (desc.value.trim() + (where.value.trim() ? '\nLocation: ' + where.value.trim() : '')).trim(), assetId: asset.value || '', deptCode: a ? a.deptCode : (v.user.deptCode || ''), priority: prio.value, occurredAt: new Date().toISOString() } }).then(function () { go('#/wos'); });
+    queue({ type: 'wo.create', tmpId: tmp, label: 'New fault: ' + title.value.trim(), payload: { title: title.value.trim(), description: (desc.value.trim() + (where.value.trim() ? '\nLocation: ' + where.value.trim() : '')).trim(), assetId: asset.value || '', category: trade.value, deptCode: a ? a.deptCode : (v.user.deptCode || ''), priority: prio.value, occurredAt: new Date().toISOString() } }).then(function () { go('#/wos'); });
   } } }, 'Save fault report');
-  shell('Report a fault', [scanBtn, h('label', null, 'Equipment'), asset, h('label', null, 'What is wrong?'), title, h('label', null, 'Details'), desc, h('label', null, 'Where?'), where, h('label', null, 'How urgent?'), prio, save], { back: true });
+  shell('Report a fault', [scanBtn, h('label', null, 'Equipment'), asset, h('label', null, 'What is wrong?'), title, h('label', null, 'Details'), desc, h('label', null, 'Where?'), where, h('label', null, 'Trade (type of work)'), trade, h('label', null, 'How urgent?'), prio, save], { back: true });
 }
 
 function pmsScreen() {
@@ -430,7 +450,7 @@ function renderInner() {
   if (r === '' ) homeScreen();
   else if (r === 'assets') assetsScreen();
   else if (r === 'asset') assetScreen(decodeURIComponent(path[1] || ''));
-  else if (r === 'wos') wosScreen();
+  else if (r === 'wos') wosScreen(qs);
   else if (r === 'wo') woScreen(decodeURIComponent(path[1] || ''));
   else if (r === 'fault') faultScreen(qs);
   else if (r === 'pms') pmsScreen();
